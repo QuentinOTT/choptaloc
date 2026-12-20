@@ -1,10 +1,18 @@
-const webpush = require('web-push');
 const crypto = require('crypto');
 const pool = require('../config/database');
 
+let webpushModule = null;
 let vapidInitialized = false;
 let cachedPublicKey = null;
 let vapidInitPromise = null;
+
+async function getWebPush() {
+  if (!webpushModule) {
+    const mod = await import('web-push');
+    webpushModule = mod.default || mod;
+  }
+  return webpushModule;
+}
 
 function hashEndpoint(endpoint) {
   return crypto.createHash('sha256').update(endpoint).digest('hex');
@@ -19,6 +27,7 @@ async function ensureVapidInitialized() {
   }
 
   vapidInitPromise = (async () => {
+    const webpush = await getWebPush();
     const subject = process.env.VAPID_SUBJECT || 'mailto:contact@choptaloc.fr';
     let publicKey = process.env.VAPID_PUBLIC_KEY;
     let privateKey = process.env.VAPID_PRIVATE_KEY;
@@ -132,6 +141,7 @@ async function getAdminSubscriptionStatus(userId, endpoint) {
 
 async function sendToSubscription(sub, payload) {
   await ensureVapidInitialized();
+  const webpush = await getWebPush();
 
   try {
     await webpush.sendNotification(
