@@ -13,6 +13,201 @@ const mailjet = new Mailjet({
   apiSecret: process.env.MJ_APIKEY_PRIVATE,
 });
 
+const DEFAULT_OWNER_NAME = 'Clarence Ntone';
+const DEFAULT_OWNER_EMAIL = 'choptalocservice@gmail.com';
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatBookingDate(dateStr) {
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return String(dateStr || 'Non renseignée');
+  return d.toLocaleDateString('fr-FR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+}
+
+function getBookingDuration(startDate, endDate) {
+  const start = new Date(startDate);
+  const end = new Date(endDate);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return 1;
+  return Math.max(1, Math.ceil(Math.abs(end - start) / (1000 * 60 * 60 * 24)));
+}
+
+async function getSettingValue(key) {
+  if (!pool || typeof pool.query !== 'function') return null;
+  try {
+    const [rows] = await pool.query('SELECT value FROM settings WHERE key_name = ? LIMIT 1', [key]);
+    if (Array.isArray(rows) && rows.length > 0 && rows[0]?.value !== undefined && rows[0]?.value !== null) {
+      return String(rows[0].value);
+    }
+  } catch (err) {
+    console.warn(`⚠️ Impossible de lire le réglage ${key}:`, err.message || err);
+  }
+  return null;
+}
+
+function buildOwnerNotificationHtml(vars) {
+  const v = Object.fromEntries(Object.entries(vars).map(([k, val]) => [k, escapeHtml(val)]));
+  return `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nouvelle demande de réservation - ChopTaLoc</title>
+</head>
+<body style="margin:0; padding:0; background-color:#0c0e12; font-family:'Montserrat',Arial,Helvetica,sans-serif;">
+<div style="display:none; max-height:0; overflow:hidden; mso-hide:all;">
+  Nouvelle demande de réservation #${v.booking_id} pour ${v.vehicle_name} (${v.total_price}€) par ${v.client_name}.
+</div>
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color:#0c0e12;">
+<tr><td align="center" style="padding:24px 16px;">
+<table role="presentation" cellpadding="0" cellspacing="0" width="600" style="max-width:600px; width:100%;">
+  <tr><td style="padding:32px 0 24px; text-align:center;">
+    <table role="presentation" cellpadding="0" cellspacing="0" align="center">
+    <tr>
+      <td style="padding-right:10px; vertical-align:middle;">
+        <img src="https://choptaloc.fr/favicon.ico" alt="ChopTaLoc" width="44" height="44" style="border-radius:10px; display:block;" />
+      </td>
+      <td style="vertical-align:middle;">
+        <span style="font-family:'Montserrat',Arial,sans-serif; font-weight:900; font-size:22px; color:#ffffff; letter-spacing:-0.5px; font-style:italic;">CHOPTALOC</span>
+      </td>
+    </tr>
+    </table>
+  </td></tr>
+
+  <tr><td>
+    <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color:#171b22; border-radius:16px; border:1px solid rgba(255,255,255,0.08); overflow:hidden;">
+      <tr><td style="height:4px; background:linear-gradient(90deg,#F97316,#FBBF24);font-size:0;line-height:0;">&nbsp;</td></tr>
+      <tr><td style="padding:40px 36px 32px; text-align:center;">
+        <table role="presentation" cellpadding="0" cellspacing="0" align="center">
+        <tr><td style="width:64px; height:64px; background-color:rgba(249,115,22,0.14); border-radius:50%; text-align:center; vertical-align:middle; font-size:28px;">
+          🔔
+        </td></tr>
+        </table>
+        <h1 style="font-family:'Montserrat',Arial,sans-serif; font-size:24px; font-weight:800; color:#ffffff; margin:20px 0 8px;">
+          Nouvelle demande de réservation
+        </h1>
+        <p style="font-family:'Montserrat',Arial,sans-serif; font-size:14px; color:#8b8fa3; margin:0 0 8px; line-height:1.6;">
+          Bonjour <strong style="color:#ffffff;">${v.owner_name}</strong>, une nouvelle demande de réservation a été émise sur le site et attend votre validation.
+        </p>
+        <p style="font-family:'Montserrat',Arial,sans-serif; font-size:12px; color:#6b6f82; margin:0;">
+          Demande n° <strong style="color:#F97316;">#${v.booking_id}</strong>
+        </p>
+      </td></tr>
+    </table>
+  </td></tr>
+
+  <tr><td style="height:16px; font-size:0; line-height:0;">&nbsp;</td></tr>
+
+  <tr><td>
+    <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color:#171b22; border-radius:16px; border:1px solid rgba(255,255,255,0.08);">
+      <tr><td style="padding:28px 36px;">
+        <p style="font-family:'Montserrat',Arial,sans-serif; font-size:11px; font-weight:700; color:#F97316; text-transform:uppercase; letter-spacing:2px; margin:0 0 16px;">
+          👤&nbsp; Informations client
+        </p>
+        <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
+          <tr>
+            <td style="font-size:13px; color:#8b8fa3; padding:8px 0; width:45%;">Nom du client</td>
+            <td style="font-size:13px; color:#ffffff; font-weight:600; padding:8px 0; text-align:right;">${v.client_name}</td>
+          </tr>
+          <tr><td colspan="2" style="border-bottom:1px solid rgba(255,255,255,0.06);"></td></tr>
+          <tr>
+            <td style="font-size:13px; color:#8b8fa3; padding:8px 0;">Email</td>
+            <td style="font-size:13px; color:#ffffff; font-weight:600; padding:8px 0; text-align:right;">${v.client_email}</td>
+          </tr>
+          <tr><td colspan="2" style="border-bottom:1px solid rgba(255,255,255,0.06);"></td></tr>
+          <tr>
+            <td style="font-size:13px; color:#8b8fa3; padding:8px 0;">Téléphone</td>
+            <td style="font-size:13px; color:#ffffff; font-weight:600; padding:8px 0; text-align:right;">${v.client_phone}</td>
+          </tr>
+        </table>
+      </td></tr>
+    </table>
+  </td></tr>
+
+  <tr><td style="height:16px; font-size:0; line-height:0;">&nbsp;</td></tr>
+
+  <tr><td>
+    <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color:#171b22; border-radius:16px; border:1px solid rgba(255,255,255,0.08);">
+      <tr><td style="padding:28px 36px;">
+        <p style="font-family:'Montserrat',Arial,sans-serif; font-size:11px; font-weight:700; color:#F97316; text-transform:uppercase; letter-spacing:2px; margin:0 0 16px;">
+          🚗&nbsp; Détails de la demande
+        </p>
+        <p style="font-size:20px; font-weight:800; color:#ffffff; margin:0 0 4px;">${v.vehicle_name}</p>
+        <p style="font-size:13px; color:#F97316; font-weight:600; margin:0 0 20px;">${v.vehicle_tag}</p>
+        <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-top:1px solid rgba(255,255,255,0.06); padding-top:12px;">
+          <tr>
+            <td style="font-size:13px; color:#8b8fa3; padding:8px 0; width:45%;">📅 Début</td>
+            <td style="font-size:13px; color:#ffffff; font-weight:600; padding:8px 0; text-align:right;">${v.start_date} (${v.pickup_time})</td>
+          </tr>
+          <tr><td colspan="2" style="border-bottom:1px solid rgba(255,255,255,0.06);"></td></tr>
+          <tr>
+            <td style="font-size:13px; color:#8b8fa3; padding:8px 0;">📅 Fin</td>
+            <td style="font-size:13px; color:#ffffff; font-weight:600; padding:8px 0; text-align:right;">${v.end_date} (${v.dropoff_time})</td>
+          </tr>
+          <tr><td colspan="2" style="border-bottom:1px solid rgba(255,255,255,0.06);"></td></tr>
+          <tr>
+            <td style="font-size:13px; color:#8b8fa3; padding:8px 0;">⏱ Durée</td>
+            <td style="font-size:13px; color:#ffffff; font-weight:600; padding:8px 0; text-align:right;">${v.duration} jour(s)</td>
+          </tr>
+          <tr><td colspan="2" style="border-bottom:1px solid rgba(255,255,255,0.06);"></td></tr>
+          <tr>
+            <td style="font-size:13px; color:#8b8fa3; padding:8px 0;">📍 Lieu de départ</td>
+            <td style="font-size:13px; color:#ffffff; font-weight:600; padding:8px 0; text-align:right;">${v.pickup_location}</td>
+          </tr>
+          <tr><td colspan="2" style="border-bottom:1px solid rgba(255,255,255,0.06);"></td></tr>
+          <tr>
+            <td style="font-size:13px; color:#8b8fa3; padding:8px 0;">📍 Lieu de retour</td>
+            <td style="font-size:13px; color:#ffffff; font-weight:600; padding:8px 0; text-align:right;">${v.return_location}</td>
+          </tr>
+          <tr><td colspan="2" style="border-bottom:1px solid rgba(255,255,255,0.06);"></td></tr>
+          <tr>
+            <td style="font-size:13px; color:#8b8fa3; padding:8px 0;">📝 Notes</td>
+            <td style="font-size:13px; color:#ffffff; font-weight:600; padding:8px 0; text-align:right;">${v.notes}</td>
+          </tr>
+        </table>
+      </td></tr>
+    </table>
+  </td></tr>
+
+  <tr><td style="height:16px; font-size:0; line-height:0;">&nbsp;</td></tr>
+
+  <tr><td>
+    <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color:#171b22; border-radius:16px; border:1px solid rgba(249,115,22,0.25);">
+      <tr><td style="padding:28px 36px;">
+        <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
+        <tr>
+          <td style="font-size:16px; color:#8b8fa3;">Montant estimé</td>
+          <td align="right" style="font-size:28px; font-weight:900; color:#F97316;">${v.total_price}€</td>
+        </tr>
+        </table>
+      </td></tr>
+    </table>
+  </td></tr>
+
+  <tr><td style="padding:32px 24px; text-align:center;">
+    <a href="https://choptaloc.fr/admin" target="_blank" style="display:inline-block; background:linear-gradient(90deg,#F97316,#FBBF24); color:#ffffff; font-size:14px; font-weight:800; text-decoration:none; padding:16px 32px; border-radius:12px; text-transform:uppercase; letter-spacing:1px;">
+      Gérer dans la console admin →
+    </a>
+  </td></tr>
+
+  <tr><td style="padding:24px 24px 40px; text-align:center; border-top:1px solid rgba(255,255,255,0.05);">
+    <p style="font-size:12px; color:#4b4f63; margin:0;">
+      Notification automatique ChopTaLoc · Console Propriétaire
+    </p>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`;
+}
+
 // Fonction d'envoi de l'email de confirmation
 async function sendBookingConfirmationEmail(bookingId, bookingData, carData, userData, type = 'pending') {
   try {
@@ -21,16 +216,10 @@ async function sendBookingConfirmationEmail(bookingId, bookingData, carData, use
       return;
     }
 
-    // Calcul de la durée
-    const start = new Date(bookingData.startDate);
-    const end = new Date(bookingData.endDate);
-    const duration = Math.ceil(Math.abs(end - start) / (1000 * 60 * 60 * 24));
-
-    // Formater les dates en français
-    const formatDate = (dateStr) => {
-      const d = new Date(dateStr);
-      return d.toLocaleDateString('fr-FR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-    };
+    const duration = getBookingDuration(bookingData.startDate, bookingData.endDate);
+    const firstName = userData.first_name || userData.firstName || 'Client';
+    const lastName = userData.last_name || userData.lastName || '';
+    const fullName = [firstName, lastName].filter(Boolean).join(' ') || 'Client';
 
     // Sélection du template ID
     const templateId = type === 'confirmed' ? 7976290 : 7976373;
@@ -38,7 +227,7 @@ async function sendBookingConfirmationEmail(bookingId, bookingData, carData, use
       ? `✅ Réservation Confirmée #${bookingId} - ${carData.brand} ${carData.model}`
       : `⏳ Demande de réservation #${bookingId} - En attente`;
 
-    const result = await mailjet
+    await mailjet
       .post('send', { version: 'v3.1' })
       .request({
         Messages: [
@@ -50,19 +239,19 @@ async function sendBookingConfirmationEmail(bookingId, bookingData, carData, use
             To: [
               {
                 Email: userData.email,
-                Name: `${userData.firstName} ${userData.lastName}`,
+                Name: fullName,
               },
             ],
             TemplateID: templateId,
             TemplateLanguage: true,
             Subject: subject,
             Variables: {
-              first_name: userData.first_name || userData.firstName || 'Client',
+              first_name: firstName,
               booking_id: String(bookingId),
               vehicle_name: `${carData.brand} ${carData.model}`,
               vehicle_tag: carData.tag || 'Premium',
-              start_date: formatDate(bookingData.startDate),
-              end_date: formatDate(bookingData.endDate),
+              start_date: formatBookingDate(bookingData.startDate),
+              end_date: formatBookingDate(bookingData.endDate),
               duration: String(duration),
               pickup_time: bookingData.pickupTime || 'À convenir',
               dropoff_time: bookingData.dropoffTime || 'À convenir',
@@ -79,6 +268,108 @@ async function sendBookingConfirmationEmail(bookingId, bookingData, carData, use
     console.log(`✅ Email ${type} envoyé pour la réservation #${bookingId} à ${userData.email}`);
   } catch (err) {
     console.error(`❌ Erreur envoi email ${type} #${bookingId}:`, err.message || err);
+  }
+}
+
+// Fonction d'envoi de l'email de notification au propriétaire pour une nouvelle demande
+async function sendOwnerNewBookingNotificationEmail(bookingId, bookingData, carData, userData = {}) {
+  try {
+    if (!process.env.MJ_APIKEY_PUBLIC || !process.env.MJ_APIKEY_PRIVATE) {
+      console.warn('⚠️ Mailjet non configuré, email de notification propriétaire non envoyé');
+      return;
+    }
+
+    const configuredOwnerEmail = await getSettingValue('owner_notification_email');
+    const ownerEmail = (
+      process.env.OWNER_NOTIFICATION_EMAIL ||
+      (configuredOwnerEmail && configuredOwnerEmail.trim()) ||
+      DEFAULT_OWNER_EMAIL
+    ).trim();
+
+    if (!ownerEmail) {
+      console.warn('⚠️ Email propriétaire non configuré, notification non envoyée');
+      return;
+    }
+
+    const duration = getBookingDuration(bookingData.startDate, bookingData.endDate);
+    const clientFirst = userData?.first_name || userData?.firstName || bookingData?.firstName || bookingData?.first_name || '';
+    const clientLast = userData?.last_name || userData?.lastName || bookingData?.lastName || bookingData?.last_name || '';
+    const clientName = [clientFirst, clientLast].filter(Boolean).join(' ') || 'Client';
+    const clientEmail = userData?.email || bookingData?.email || 'Non renseigné';
+    const clientPhone = userData?.phone || bookingData?.phone || 'Non renseigné';
+    const vehicleName = `${carData.brand} ${carData.model}`;
+    const startDateFormatted = formatBookingDate(bookingData.startDate);
+    const endDateFormatted = formatBookingDate(bookingData.endDate);
+    const notesText = bookingData.notes && String(bookingData.notes).trim()
+      ? String(bookingData.notes).trim()
+      : 'Aucune note';
+
+    const variables = {
+      owner_name: DEFAULT_OWNER_NAME,
+      booking_id: String(bookingId),
+      client_name: clientName,
+      client_email: clientEmail,
+      client_phone: clientPhone,
+      vehicle_name: vehicleName,
+      vehicle_tag: carData.tag || 'Premium',
+      start_date: startDateFormatted,
+      end_date: endDateFormatted,
+      duration: String(duration),
+      pickup_time: bookingData.pickupTime || 'À convenir',
+      dropoff_time: bookingData.dropoffTime || 'À convenir',
+      pickup_location: bookingData.pickupLocation || 'Sur place',
+      return_location: bookingData.returnLocation || 'Sur place',
+      total_price: String(bookingData.totalPrice),
+      notes: notesText,
+    };
+
+    const subject = `🔔 Nouvelle demande de réservation #${bookingId} - ${vehicleName}`;
+    const ownerTemplateId = Number(process.env.MJ_OWNER_TEMPLATE_ID);
+
+    const message = {
+      From: {
+        Email: 'quentix05@gmail.com',
+        Name: 'Choptaloc Service',
+      },
+      To: [
+        {
+          Email: ownerEmail,
+          Name: DEFAULT_OWNER_NAME,
+        },
+      ],
+      Subject: subject,
+    };
+
+    if (Number.isInteger(ownerTemplateId) && ownerTemplateId > 0) {
+      message.TemplateID = ownerTemplateId;
+      message.TemplateLanguage = true;
+      message.Variables = variables;
+    } else {
+      message.TextPart = [
+        `Bonjour ${DEFAULT_OWNER_NAME},`,
+        '',
+        `Une nouvelle demande de réservation (#${bookingId}) a été émise sur le site ChopTaLoc.`,
+        '',
+        `Client : ${clientName} (${clientEmail} / ${clientPhone})`,
+        `Véhicule : ${vehicleName}`,
+        `Dates : du ${startDateFormatted} (${variables.pickup_time}) au ${endDateFormatted} (${variables.dropoff_time}) - ${duration} jour(s)`,
+        `Lieu départ : ${variables.pickup_location}`,
+        `Lieu retour : ${variables.return_location}`,
+        `Montant estimé : ${variables.total_price}€`,
+        `Notes : ${notesText}`,
+        '',
+        'Consultez la console admin pour valider ou refuser cette demande : https://choptaloc.fr/admin',
+      ].join('\n');
+      message.HTMLPart = buildOwnerNotificationHtml(variables);
+    }
+
+    await mailjet
+      .post('send', { version: 'v3.1' })
+      .request({ Messages: [message] });
+
+    console.log(`✅ Email de notification propriétaire envoyé pour la réservation #${bookingId} à ${ownerEmail}`);
+  } catch (err) {
+    console.error(`❌ Erreur envoi email notification propriétaire #${bookingId}:`, err.message || err);
   }
 }
 
@@ -181,15 +472,23 @@ router.post('/', async (req, res) => {
     await connection.commit();
     const bookingId = result.insertId;
 
-    // Envoi de l'email de confirmation (async, non-bloquant)
-    if (userId) {
+    // Envoi des emails de notification (async, non-bloquant)
+    if (pool && typeof pool.query === 'function') {
       try {
-        // Récupérer les infos du client et du véhicule
-        const [[user]] = await pool.query('SELECT first_name, last_name, email FROM users WHERE id = ?', [userId]);
         const [[car]] = await pool.query('SELECT brand, model, tag, caution_amount FROM cars WHERE id = ?', [carId]);
+        let user = null;
+
+        if (userId) {
+          const [[foundUser]] = await pool.query('SELECT first_name, last_name, email, phone FROM users WHERE id = ?', [userId]);
+          user = foundUser || null;
+        }
 
         if (user && user.email && car) {
           sendBookingConfirmationEmail(bookingId, req.body, car, user);
+        }
+
+        if (car) {
+          sendOwnerNewBookingNotificationEmail(bookingId, req.body, car, user || {});
         }
       } catch (emailErr) {
         console.error('⚠️ Erreur récupération données email:', emailErr.message);
@@ -243,21 +542,125 @@ router.get('/', async (req, res) => {
 // Récupérer les statistiques mensuelles du chiffre d'affaires
 router.get('/stats/monthly', async (req, res) => {
   try {
+    const ownerEmail = DEFAULT_OWNER_EMAIL;
+    const rawExcludeOwner = req.query?.excludeOwner;
+    let excludeOwner = false;
+
+    if (rawExcludeOwner === 'true' || rawExcludeOwner === '1') {
+      excludeOwner = true;
+    } else if (rawExcludeOwner === 'false' || rawExcludeOwner === '0') {
+      excludeOwner = false;
+    } else {
+      excludeOwner = (await getSettingValue('exclude_owner_from_stats')) === 'true';
+    }
+
+    const ownerFilterClause = excludeOwner
+      ? ' AND (u.email IS NULL OR LOWER(TRIM(u.email)) != LOWER(TRIM(?)))'
+      : '';
+    const ownerFilterParams = excludeOwner ? [ownerEmail] : [];
+
     const [rows] = await pool.query(`
       SELECT 
-        DATE_FORMAT(start_date, '%Y-%m') as month_key,
-        YEAR(start_date) as year,
-        MONTH(start_date) as month_num,
+        DATE_FORMAT(b.start_date, '%Y-%m') as month_key,
+        YEAR(b.start_date) as year,
+        MONTH(b.start_date) as month_num,
         COUNT(*) as total_bookings,
-        SUM(CASE WHEN status IN ('confirmed', 'completed') THEN 1 ELSE 0 END) as confirmed_count,
-        SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as pending_count,
-        SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled_count,
-        COALESCE(SUM(CASE WHEN status IN ('confirmed', 'completed') THEN total_price ELSE 0 END), 0) as revenue
-      FROM bookings
-      WHERE start_date IS NOT NULL
-      GROUP BY DATE_FORMAT(start_date, '%Y-%m'), YEAR(start_date), MONTH(start_date)
+        SUM(CASE WHEN b.status IN ('confirmed', 'completed') THEN 1 ELSE 0 END) as confirmed_count,
+        SUM(CASE WHEN b.status = 'pending' THEN 1 ELSE 0 END) as pending_count,
+        SUM(CASE WHEN b.status = 'cancelled' THEN 1 ELSE 0 END) as cancelled_count,
+        COALESCE(SUM(CASE WHEN b.status IN ('confirmed', 'completed') THEN b.total_price ELSE 0 END), 0) as revenue
+      FROM bookings b
+      LEFT JOIN users u ON b.user_id = u.id
+      WHERE b.start_date IS NOT NULL${ownerFilterClause}
+      GROUP BY DATE_FORMAT(b.start_date, '%Y-%m'), YEAR(b.start_date), MONTH(b.start_date)
       ORDER BY month_key DESC
-    `);
+    `, ownerFilterParams);
+
+    const [statusRows] = await pool.query(`
+      SELECT
+        b.status,
+        COUNT(*) as count
+      FROM bookings b
+      LEFT JOIN users u ON b.user_id = u.id
+      WHERE 1=1${ownerFilterClause}
+      GROUP BY b.status
+    `, ownerFilterParams);
+
+    const statusCounts = {
+      pending: 0,
+      confirmed: 0,
+      cancelled: 0,
+      completed: 0,
+    };
+    for (const row of statusRows) {
+      if (row.status && Object.prototype.hasOwnProperty.call(statusCounts, row.status)) {
+        statusCounts[row.status] = Number(row.count) || 0;
+      }
+    }
+
+    const [vehicleBookingRows] = await pool.query(`
+      SELECT
+        b.car_id,
+        b.start_date,
+        b.end_date,
+        b.total_price
+      FROM bookings b
+      LEFT JOIN users u ON b.user_id = u.id
+      WHERE b.status IN ('confirmed', 'completed')${ownerFilterClause}
+    `, ownerFilterParams);
+
+    const now = new Date();
+    const past30Start = new Date(now);
+    past30Start.setDate(past30Start.getDate() - 30);
+
+    const vehicleMap = {};
+    for (const row of vehicleBookingRows) {
+      const carKey = String(row.car_id);
+      if (!vehicleMap[carKey]) {
+        vehicleMap[carKey] = { revenue: 0, bookedDaysSet: new Set() };
+      }
+      vehicleMap[carKey].revenue += parseFloat(row.total_price) || 0;
+
+      if (row.start_date && row.end_date) {
+        const s = new Date(row.start_date);
+        const e = new Date(row.end_date);
+        if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime())) {
+          const cur = new Date(Math.max(s.getTime(), past30Start.getTime()));
+          const end = new Date(Math.min(e.getTime(), now.getTime()));
+          while (cur <= end) {
+            vehicleMap[carKey].bookedDaysSet.add(cur.toISOString().slice(0, 10));
+            cur.setDate(cur.getDate() + 1);
+          }
+        }
+      }
+    }
+
+    const vehicleStats = {};
+    for (const [carKey, info] of Object.entries(vehicleMap)) {
+      const bookedDays = info.bookedDaysSet.size;
+      vehicleStats[carKey] = {
+        revenue: Math.round(info.revenue * 100) / 100,
+        bookedDays,
+        occupancyRate: Math.min(100, Math.round((bookedDays / 30) * 100)),
+      };
+    }
+
+    const [ownerRows] = await pool.query(`
+      SELECT
+        COUNT(*) as total_bookings,
+        SUM(CASE WHEN b.status IN ('confirmed', 'completed') THEN 1 ELSE 0 END) as confirmed_count,
+        COALESCE(SUM(CASE WHEN b.status IN ('confirmed', 'completed') THEN b.total_price ELSE 0 END), 0) as revenue
+      FROM bookings b
+      INNER JOIN users u ON b.user_id = u.id
+      WHERE LOWER(TRIM(u.email)) = LOWER(TRIM(?))
+    `, [ownerEmail]);
+
+    const ownerSummaryRow = ownerRows?.[0] || {};
+    const ownerSummary = {
+      totalBookings: Number(ownerSummaryRow.total_bookings) || 0,
+      confirmedCount: Number(ownerSummaryRow.confirmed_count) || 0,
+      revenue: parseFloat(ownerSummaryRow.revenue) || 0,
+    };
 
     const monthsNames = [
       'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
@@ -314,6 +717,12 @@ router.get('/stats/monthly', async (req, res) => {
         totalBookings,
         averageBasket: confirmedCount > 0 ? Math.round(revenue / confirmedCount) : 0,
       },
+      excludeOwner,
+      ownerEmail,
+      ownerName: DEFAULT_OWNER_NAME,
+      ownerSummary,
+      statusCounts,
+      vehicleStats,
     });
   } catch (error) {
     console.error('Erreur récupération statistiques mensuelles:', error);

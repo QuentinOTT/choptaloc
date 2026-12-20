@@ -25,6 +25,8 @@ interface Settings {
   hero_subtitle?: string;
   payment_link_acompte?: string;
   payment_link_full?: string;
+  owner_notification_email?: string;
+  exclude_owner_from_stats?: string;
 }
 
 interface SettingsContextType {
@@ -56,7 +58,9 @@ const defaultSettings: Settings = {
   hero_title_line2: "Pilotez l'Émotion",
   hero_subtitle: "Des véhicules premium à votre portée. Découvrez une expérience de location haut de gamme, sans compromis.",
   payment_link_acompte: "",
-  payment_link_full: ""
+  payment_link_full: "",
+  owner_notification_email: "choptalocservice@gmail.com",
+  exclude_owner_from_stats: "false"
 };
 
 const SettingsContext = createContext<SettingsContextType | undefined>(undefined);

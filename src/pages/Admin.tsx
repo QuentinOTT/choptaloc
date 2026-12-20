@@ -108,6 +108,23 @@ const Admin = () => {
     totalBookings: 0,
     averageBasket: 0,
   });
+  const [excludeOwnerStats, setExcludeOwnerStats] = useState(false);
+  const [ownerStatsInfo, setOwnerStatsInfo] = useState({
+    ownerName: "Clarence Ntone",
+    ownerEmail: "choptalocservice@gmail.com",
+    totalBookings: 0,
+    confirmedCount: 0,
+    revenue: 0,
+  });
+  const [statsStatusCounts, setStatsStatusCounts] = useState<{
+    pending: number;
+    confirmed: number;
+    cancelled: number;
+    completed: number;
+  } | null>(null);
+  const [statsVehicleStats, setStatsVehicleStats] = useState<
+    Record<string, { revenue: number; occupancyRate: number; bookedDays: number }> | null
+  >(null);
   const [statsLoading, setStatsLoading] = useState(false);
   const [statsError, setStatsError] = useState<string | null>(null);
   const [modificationRequests, setModificationRequests] = useState<ModificationRequest[]>([]);
@@ -202,7 +219,9 @@ const Admin = () => {
     hero_title_line2: "Pilotez l'Émotion",
     hero_subtitle: "Des véhicules premium à votre portée. Découvrez une expérience de location haut de gamme, sans compromis.",
     payment_link_acompte: "",
-    payment_link_full: ""
+    payment_link_full: "",
+    owner_notification_email: "choptalocservice@gmail.com",
+    exclude_owner_from_stats: "false"
   });
 
   const [settingsActiveCategory, setSettingsActiveCategory] = useState("company");
@@ -545,10 +564,14 @@ const Admin = () => {
     }
   }, [isAuthenticated]);
 
-  const fetchMonthlyStats = () => {
+  const fetchMonthlyStats = (excludeOwnerOverride?: boolean) => {
     setStatsLoading(true);
     setStatsError(null);
-    fetch(`${API_URL}/bookings/stats/monthly`)
+    const query =
+      typeof excludeOwnerOverride === "boolean"
+        ? `?excludeOwner=${excludeOwnerOverride}`
+        : "";
+    fetch(`${API_URL}/bookings/stats/monthly${query}`)
       .then(res => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
@@ -561,6 +584,37 @@ const Admin = () => {
         const totalBookings = Number(json?.totals?.totalBookings) || data.reduce((s, m) => s + (Number(m.totalBookings) || 0), 0);
         const averageBasket = Number(json?.totals?.averageBasket) || (confirmedCount > 0 ? Math.round(revenue / confirmedCount) : 0);
         setStatsTotals({ revenue, confirmedCount, totalBookings, averageBasket });
+
+        if (typeof json?.excludeOwner === "boolean") {
+          setExcludeOwnerStats(json.excludeOwner);
+          setCompanySettings((prev: any) => ({
+            ...prev,
+            exclude_owner_from_stats: String(json.excludeOwner),
+          }));
+        }
+
+        if (json?.ownerSummary || json?.ownerEmail || json?.ownerName) {
+          setOwnerStatsInfo({
+            ownerName: json.ownerName || "Clarence Ntone",
+            ownerEmail: json.ownerEmail || "choptalocservice@gmail.com",
+            totalBookings: Number(json?.ownerSummary?.totalBookings) || 0,
+            confirmedCount: Number(json?.ownerSummary?.confirmedCount) || 0,
+            revenue: Number(json?.ownerSummary?.revenue) || 0,
+          });
+        }
+
+        if (json?.statusCounts) {
+          setStatsStatusCounts({
+            pending: Number(json.statusCounts.pending) || 0,
+            confirmed: Number(json.statusCounts.confirmed) || 0,
+            cancelled: Number(json.statusCounts.cancelled) || 0,
+            completed: Number(json.statusCounts.completed) || 0,
+          });
+        }
+
+        if (json?.vehicleStats && typeof json.vehicleStats === "object") {
+          setStatsVehicleStats(json.vehicleStats);
+        }
       })
       .catch(err => {
         console.error('Erreur chargement statistiques:', err);
@@ -568,6 +622,28 @@ const Admin = () => {
         setStatsError("Impossible de charger les statistiques.");
       })
       .finally(() => setStatsLoading(false));
+  };
+
+  const handleToggleExcludeOwnerStats = async (nextValue: boolean) => {
+    setExcludeOwnerStats(nextValue);
+    setCompanySettings((prev: any) => ({
+      ...prev,
+      exclude_owner_from_stats: String(nextValue),
+    }));
+    fetchMonthlyStats(nextValue);
+
+    try {
+      const response = await fetch(`${API_URL}/settings/batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exclude_owner_from_stats: String(nextValue) }),
+      });
+      if (response.ok) {
+        await refreshSettings();
+      }
+    } catch (err) {
+      console.error('Erreur sauvegarde option exclusion propriétaire:', err);
+    }
   };
 
   const fetchBookings = (page: number) => {
@@ -677,6 +753,8 @@ const Admin = () => {
         if (newStatus === "confirmed" && booking) {
           blockDatesForBooking(booking.carId, booking.startDate, booking.endDate, booking.dropoffTime);
         }
+
+        fetchMonthlyStats(excludeOwnerStats);
       } else {
         console.error('Erreur mise à jour statut réservation');
       }
@@ -695,6 +773,7 @@ const Admin = () => {
         if (response.ok) {
           const updatedBookings = bookings.filter(b => b.id !== bookingId);
           setBookings(updatedBookings);
+          fetchMonthlyStats(excludeOwnerStats);
         } else {
           console.error('Erreur suppression réservation');
         }
@@ -2973,6 +3052,19 @@ const Admin = () => {
                             />
                           </div>
                         </div>
+                        <div className="space-y-2">
+                          <label className="text-xs font-bold uppercase text-muted-foreground">Email de notification propriétaire (nouvelles réservations)</label>
+                          <Input 
+                            type="email"
+                            value={companySettings.owner_notification_email || ""} 
+                            onChange={(e) => setCompanySettings({...companySettings, owner_notification_email: e.target.value})}
+                            placeholder="choptalocservice@gmail.com"
+                            className="bg-background"
+                          />
+                          <p className="text-[11px] text-muted-foreground">
+                            Reçoit un email automatique dès qu'une nouvelle demande de réservation est émise sur le site (par défaut : choptalocservice@gmail.com).
+                          </p>
+                        </div>
                         
                         <h3 className="font-bold text-sm pt-4 border-b pb-2">Horaires Standard (Footer)</h3>
                         <div className="grid md:grid-cols-2 gap-4">
@@ -3308,13 +3400,71 @@ const Admin = () => {
 
           {/* Tab Statistiques */}
           <TabsContent value="stats" className="space-y-6">
-            <div className="flex items-center gap-3 mb-2">
-              <div style={{background:'linear-gradient(135deg,#d4a843,#b8922e)', borderRadius:12, padding:'8px 10px', display:'flex', alignItems:'center', justifyContent:'center'}}>
-                <BarChart2 className="w-5 h-5 text-black" />
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 mb-2">
+              <div className="flex items-center gap-3">
+                <div style={{background:'linear-gradient(135deg,#d4a843,#b8922e)', borderRadius:12, padding:'8px 10px', display:'flex', alignItems:'center', justifyContent:'center'}}>
+                  <BarChart2 className="w-5 h-5 text-black" />
+                </div>
+                <div>
+                  <h2 style={{fontSize:22, fontWeight:700, color:'#f1f0ee', margin:0}}>Statistiques & Revenus</h2>
+                  <p style={{fontSize:13, color:'#a09d95', margin:0}}>Vue d'ensemble de votre activité</p>
+                </div>
               </div>
-              <div>
-                <h2 style={{fontSize:22, fontWeight:700, color:'#f1f0ee', margin:0}}>Statistiques & Revenus</h2>
-                <p style={{fontSize:13, color:'#a09d95', margin:0}}>Vue d'ensemble de votre activité</p>
+
+              {/* Option d'exclusion des réservations du propriétaire */}
+              <div
+                style={{
+                  background: excludeOwnerStats
+                    ? 'linear-gradient(135deg, rgba(212,168,67,0.14), rgba(28,25,20,0.98))'
+                    : 'linear-gradient(135deg, rgba(35,32,28,0.95), rgba(28,25,20,0.98))',
+                  border: excludeOwnerStats
+                    ? '1px solid rgba(212,168,67,0.45)'
+                    : '1px solid rgba(255,255,255,0.1)',
+                  borderRadius: 14,
+                  padding: '12px 16px',
+                  transition: 'all 0.2s ease',
+                }}
+                className="flex items-center justify-between gap-4"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span style={{fontSize:13, fontWeight:700, color:'#f1f0ee'}}>
+                      Exclure les réservations du propriétaire
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        background: excludeOwnerStats ? 'rgba(212,168,67,0.2)' : 'rgba(255,255,255,0.06)',
+                        color: excludeOwnerStats ? '#d4a843' : '#a09d95',
+                        border: excludeOwnerStats ? '1px solid rgba(212,168,67,0.35)' : '1px solid rgba(255,255,255,0.08)',
+                      }}
+                    >
+                      {excludeOwnerStats ? 'Exclues du CA' : 'Incluses'}
+                    </span>
+                  </div>
+                  <p style={{fontSize:12, color:'#a09d95', margin:0}}>
+                    {ownerStatsInfo.ownerName} ({ownerStatsInfo.ownerEmail})
+                    {ownerStatsInfo.totalBookings > 0 && (
+                      <span style={{color: excludeOwnerStats ? '#d4a843' : '#8b8fa3'}}>
+                        {' '}• {ownerStatsInfo.totalBookings} résa ({ownerStatsInfo.revenue.toLocaleString('fr-FR', { maximumFractionDigits: 0 })}€)
+                      </span>
+                    )}
+                  </p>
+                </div>
+
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    aria-label="Exclure les réservations du propriétaire des statistiques"
+                    checked={excludeOwnerStats}
+                    onChange={(e) => handleToggleExcludeOwnerStats(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-zinc-700 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-amber-500/20 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
+                </label>
               </div>
             </div>
 
@@ -3324,7 +3474,7 @@ const Admin = () => {
             {statsError && (
               <div style={{display:'flex', alignItems:'center', gap:12}}>
                 <p style={{color:'#ef4444', fontSize:14, margin:0}}>{statsError}</p>
-                <Button variant="outline" size="sm" onClick={fetchMonthlyStats}>Réessayer</Button>
+                <Button variant="outline" size="sm" onClick={() => fetchMonthlyStats(excludeOwnerStats)}>Réessayer</Button>
               </div>
             )}
 
@@ -3390,30 +3540,41 @@ const Admin = () => {
               <CardHeader>
                 <CardTitle style={{color:'#f1f0ee', fontSize:16, fontWeight:700}}>Taux d'occupation par véhicule</CardTitle>
                 <CardDescription style={{color:'#a09d95'}}>
-                  Calculé sur les 30 derniers jours (réservations confirmées + terminées)
+                  Calculé sur les 30 derniers jours (réservations confirmées + terminées{excludeOwnerStats ? ' • hors propriétaire' : ''})
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 <div className="space-y-5">
                   {cars.map(car => {
-                    const now = new Date();
-                    const past30start = new Date(now); past30start.setDate(past30start.getDate() - 30);
-                    const carBookings = bookings.filter(b =>
-                      b.carId === car.id &&
-                      (b.status === "confirmed" || b.status === "completed")
-                    );
-                    const bookedDays = new Set<string>();
-                    carBookings.forEach(b => {
-                      const s = new Date(b.startDate), e = new Date(b.endDate);
-                      const cur = new Date(Math.max(s.getTime(), past30start.getTime()));
-                      const end = new Date(Math.min(e.getTime(), now.getTime()));
-                      while (cur <= end) {
-                        bookedDays.add(cur.toISOString().slice(0,10));
-                        cur.setDate(cur.getDate() + 1);
-                      }
-                    });
-                    const rate = Math.round((bookedDays.size / 30) * 100);
-                    const revenue = carBookings.reduce((s, b) => s + (Number(b.totalPrice) || 0), 0);
+                    let rate = 0;
+                    let revenue = 0;
+
+                    if (statsVehicleStats !== null) {
+                      const carStat = statsVehicleStats[car.id];
+                      rate = carStat?.occupancyRate || 0;
+                      revenue = carStat?.revenue || 0;
+                    } else {
+                      const now = new Date();
+                      const past30start = new Date(now); past30start.setDate(past30start.getDate() - 30);
+                      const ownerEmailLower = ownerStatsInfo.ownerEmail.trim().toLowerCase();
+                      const carBookings = bookings.filter(b =>
+                        b.carId === car.id &&
+                        (b.status === "confirmed" || b.status === "completed") &&
+                        (!excludeOwnerStats || (b.userEmail || '').trim().toLowerCase() !== ownerEmailLower)
+                      );
+                      const bookedDays = new Set<string>();
+                      carBookings.forEach(b => {
+                        const s = new Date(b.startDate), e = new Date(b.endDate);
+                        const cur = new Date(Math.max(s.getTime(), past30start.getTime()));
+                        const end = new Date(Math.min(e.getTime(), now.getTime()));
+                        while (cur <= end) {
+                          bookedDays.add(cur.toISOString().slice(0,10));
+                          cur.setDate(cur.getDate() + 1);
+                        }
+                      });
+                      rate = Math.round((bookedDays.size / 30) * 100);
+                      revenue = carBookings.reduce((s, b) => s + (Number(b.totalPrice) || 0), 0);
+                    }
                     const barColor = rate > 70 ? '#22c55e' : rate > 40 ? '#d4a843' : '#94a3b8';
                     return (
                       <div key={car.id} className="space-y-2">
@@ -3447,7 +3608,13 @@ const Admin = () => {
             {/* Répartition par statut */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               {(["pending","confirmed","cancelled","completed"] as const).map(s => {
-                const count = bookings.filter(b => b.status === s).length;
+                const ownerEmailLower = ownerStatsInfo.ownerEmail.trim().toLowerCase();
+                const count = statsStatusCounts !== null
+                  ? statsStatusCounts[s]
+                  : bookings.filter(b =>
+                      b.status === s &&
+                      (!excludeOwnerStats || (b.userEmail || '').trim().toLowerCase() !== ownerEmailLower)
+                    ).length;
                 const labels: Record<string,string> = {pending:"En attente",confirmed:"Confirmées",cancelled:"Annulées",completed:"Terminées"};
                 const borders: Record<string,string> = {pending:'rgba(245,158,11,0.3)',confirmed:'rgba(34,197,94,0.3)',cancelled:'rgba(239,68,68,0.3)',completed:'rgba(99,102,241,0.3)'};
                 const colors: Record<string,string> = {pending:'#f59e0b',confirmed:'#22c55e',cancelled:'#ef4444',completed:'#818cf8'};
