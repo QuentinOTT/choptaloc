@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Upload, FileText, Check, X, LogOut, User, Shield, Home, ArrowLeft, Clock, Eye, AlertCircle, Calendar, Edit, Save } from "lucide-react";
+import { AdminPushNotificationCard } from "@/components/AdminPushNotificationCard";
 
 interface Document {
   id: string;
@@ -634,6 +635,11 @@ const ClientDashboard = () => {
             )}
           </CardContent>
         </Card>
+
+        {/* Notifications Push (Admin uniquement) */}
+        {user.role === "admin" && (
+          <AdminPushNotificationCard userId={user.id} />
+        )}
 
         {/* Sécurité */}
         <Card>

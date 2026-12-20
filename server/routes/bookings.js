@@ -3,6 +3,7 @@ const router = express.Router();
 const pool = require('../config/database');
 const fs = require('fs');
 const path = require('path');
+const { notifyAdminsNewBooking } = require('../services/pushService');
 
 // Configuration Mailjet
 const Mailjet = require('node-mailjet');
@@ -158,20 +159,37 @@ router.post('/', async (req, res) => {
 
     const bookingId = result.insertId;
 
-    // Envoi de l'email de confirmation (async, non-bloquant)
-    if (userId) {
+    // Envoi de l'email de confirmation + notification push aux admins (async, non-bloquant)
+    (async () => {
       try {
-        // Récupérer les infos du client et du véhicule
-        const [[user]] = await pool.query('SELECT first_name, last_name, email FROM users WHERE id = ?', [userId]);
         const [[car]] = await pool.query('SELECT brand, model, tag, caution_amount FROM cars WHERE id = ?', [carId]);
+        let user = null;
+        if (userId) {
+          const [[u]] = await pool.query('SELECT first_name, last_name, email FROM users WHERE id = ?', [userId]);
+          user = u || null;
+        }
 
         if (user && user.email && car) {
           sendBookingConfirmationEmail(bookingId, req.body, car, user);
         }
-      } catch (emailErr) {
-        console.error('⚠️ Erreur récupération données email:', emailErr.message);
+
+        const carName = car ? `${car.brand} ${car.model}` : 'Véhicule';
+        const clientName = user
+          ? `${user.first_name || ''} ${user.last_name || ''}`.trim() || user.email
+          : 'Un client';
+
+        await notifyAdminsNewBooking({
+          bookingId,
+          carName,
+          clientName,
+          startDate,
+          endDate,
+          totalPrice,
+        });
+      } catch (notifyErr) {
+        console.error('⚠️ Erreur notifications post-réservation:', notifyErr.message);
       }
-    }
+    })();
 
     res.status(201).json({ success: true, bookingId });
   } catch (error) {

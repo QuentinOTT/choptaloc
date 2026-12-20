@@ -223,6 +223,22 @@ CREATE TABLE modification_requests (
     FOREIGN KEY (requested_by) REFERENCES users(id) ON DELETE CASCADE
 );
 
+-- 16. TABLE DES ABONNEMENTS WEB PUSH (ADMIN)
+CREATE TABLE push_subscriptions (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    endpoint TEXT NOT NULL,
+    endpoint_hash VARCHAR(64) NOT NULL,
+    p256dh VARCHAR(255) NOT NULL,
+    auth VARCHAR(255) NOT NULL,
+    user_agent VARCHAR(255),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY unique_endpoint_hash (endpoint_hash),
+    INDEX idx_push_user_id (user_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 -- ============================================
 -- DONNÉES INITIALES
 -- ============================================

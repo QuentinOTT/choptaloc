@@ -98,6 +98,29 @@ async function runMigrations() {
     } catch (e) {
       console.warn('⚠️ Note Migration rejection_reason:', e.message);
     }
+
+    // Table des abonnements Web Push (notifications admin)
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS push_subscriptions (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          user_id INT NOT NULL,
+          endpoint TEXT NOT NULL,
+          endpoint_hash VARCHAR(64) NOT NULL,
+          p256dh VARCHAR(255) NOT NULL,
+          auth VARCHAR(255) NOT NULL,
+          user_agent VARCHAR(255),
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          UNIQUE KEY unique_endpoint_hash (endpoint_hash),
+          INDEX idx_push_user_id (user_id),
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        )
+      `);
+      console.log('✅ Migration: Table push_subscriptions prête');
+    } catch (e) {
+      console.warn('⚠️ Note Migration push_subscriptions:', e.message);
+    }
   } catch (error) {
     console.warn('⚠️ Note Migration:', error.message);
   }
@@ -117,6 +140,7 @@ apiRouter.use('/documents', require('./routes/documents'));
 apiRouter.use('/cars', require('./routes/cars'));
 apiRouter.use('/contact', require('./routes/contact'));
 apiRouter.use('/settings', require('./routes/settings'));
+apiRouter.use('/push', require('./routes/push'));
 
 // Définir les routes de santé et racine sur le router API aussi
 apiRouter.get('/health', (req, res) => res.json({ status: 'ok', message: 'API healthy' }));
