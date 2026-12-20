@@ -1,3 +1,6 @@
+import { verifyCarPromotion } from "@/lib/car-promotions";
+import { readApiResponse } from "@/lib/api-response";
+import { enabled } from "@/lib/pricing";
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useClientAuth } from "@/hooks/use-client-auth";
@@ -17,7 +20,7 @@ import {
   ResponsiveContainer, Area, AreaChart, Legend
 } from "recharts";
 import { useSettings } from "@/context/SettingsContext";
-import StatsChartSection from "@/components/StatsChartSection";
+import StatsChartSection, { MonthlyStat } from "@/components/StatsChartSection";
 
 const documentLabels: Record<string, string> = {
   id_card_front: "Carte d'identité - Recto",
@@ -98,6 +101,32 @@ const Admin = () => {
   const [bookingTotal, setBookingTotal] = useState(0);
   const [bookingPages, setBookingPages] = useState(1);
   const BOOKING_LIMIT = 10;
+  const [monthlyStats, setMonthlyStats] = useState<MonthlyStat[]>([]);
+  const [statsTotals, setStatsTotals] = useState({
+    revenue: 0,
+    confirmedCount: 0,
+    totalBookings: 0,
+    averageBasket: 0,
+  });
+  const [excludeOwnerStats, setExcludeOwnerStats] = useState(false);
+  const [ownerStatsInfo, setOwnerStatsInfo] = useState({
+    ownerName: "Clarence Ntone",
+    ownerEmail: "choptalocservice@gmail.com",
+    totalBookings: 0,
+    confirmedCount: 0,
+    revenue: 0,
+  });
+  const [statsStatusCounts, setStatsStatusCounts] = useState<{
+    pending: number;
+    confirmed: number;
+    cancelled: number;
+    completed: number;
+  } | null>(null);
+  const [statsVehicleStats, setStatsVehicleStats] = useState<
+    Record<string, { revenue: number; occupancyRate: number; bookedDays: number }> | null
+  >(null);
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [statsError, setStatsError] = useState<string | null>(null);
   const [modificationRequests, setModificationRequests] = useState<ModificationRequest[]>([]);
   const [cars, setCars] = useState<Car[]>([]);
   const [date, setDate] = useState<Date | undefined>(undefined);
@@ -136,6 +165,22 @@ const Admin = () => {
   const [showCalendar, setShowCalendar] = useState(false);
   const [selectedCarForCalendar, setSelectedCarForCalendar] = useState<Car | null>(null);
   const [contactMessages, setContactMessages] = useState<any[]>([]);
+  const [promoCodes, setPromoCodes] = useState<any[]>([]);
+  const [promoCodesError, setPromoCodesError] = useState("");
+  const [showPromoDialog, setShowPromoDialog] = useState(false);
+  const [editingPromoCode, setEditingPromoCode] = useState<any | null>(null);
+  const [promoForm, setPromoForm] = useState({
+    code: "",
+    discount_type: "percentage",
+    discount_value: "",
+    max_uses: "",
+    valid_from: "",
+    valid_until: "",
+    min_booking_amount: "0",
+    is_active: true,
+    car_id: "",
+    description: ""
+  });
   const [showUnavailableCarsSetting, setShowUnavailableCarsSetting] = useState(() => {
     return localStorage.getItem('showUnavailableCars') === 'true';
   });
@@ -153,7 +198,7 @@ const Admin = () => {
 
   const { refreshSettings } = useSettings();
 
-  const [companySettings, setCompanySettings] = useState({
+  const [companySettings, setCompanySettings] = useState<any>({
     company_name: "ChopTaLoc",
     company_siret: "",
     company_address: "",
@@ -169,7 +214,14 @@ const Admin = () => {
     vacation_start: "",
     vacation_end: "",
     alert_message: "",
-    global_discount: "0"
+    global_discount: "0",
+    hero_title_line1: "Louez l'Excellence,",
+    hero_title_line2: "Pilotez l'Émotion",
+    hero_subtitle: "Des véhicules premium à votre portée. Découvrez une expérience de location haut de gamme, sans compromis.",
+    payment_link_acompte: "",
+    payment_link_full: "",
+    owner_notification_email: "choptalocservice@gmail.com",
+    exclude_owner_from_stats: "false"
   });
 
   const [settingsActiveCategory, setSettingsActiveCategory] = useState("company");
@@ -188,7 +240,7 @@ const Admin = () => {
       }
     } catch (e) {
       console.error(e);
-      alert('Erreur lors de l\'enregistrement');
+      alert(e instanceof Error ? e.message : 'Erreur lors de l\'enregistrement');
     }
   };
 
@@ -228,6 +280,88 @@ const Admin = () => {
         }
       })
       .catch(err => console.error(err));
+  };
+
+  const savePromoCode = async () => {
+    try {
+      const url = editingPromoCode 
+        ? `${API_URL}/promo-codes/${editingPromoCode.id}`
+        : `${API_URL}/promo-codes`;
+      
+      const method = editingPromoCode ? 'PUT' : 'POST';
+      
+      const response = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...promoForm,
+          discount_value: parseFloat(promoForm.discount_value),
+          max_uses: promoForm.max_uses ? parseInt(promoForm.max_uses) : null,
+          min_booking_amount: parseFloat(promoForm.min_booking_amount)
+        })
+      });
+
+      if (!response.ok) {
+        const data = await readApiResponse<{ error?: string }>(response);
+        alert(data.error || "Impossible d'enregistrer le code promotionnel.");
+        return;
+      }
+      if (response.ok) {
+        const updatedPromo = await readApiResponse<any>(response);
+        if (editingPromoCode) {
+          setPromoCodes(prev => prev.map(p => p.id === editingPromoCode.id ? updatedPromo : p));
+        } else {
+          setPromoCodes(prev => [updatedPromo, ...prev]);
+        }
+        setShowPromoDialog(false);
+        setEditingPromoCode(null);
+        setPromoForm({
+          code: "",
+          discount_type: "percentage",
+          discount_value: "",
+          max_uses: "",
+          valid_from: "",
+          valid_until: "",
+          min_booking_amount: "0",
+          is_active: true,
+          car_id: "",
+          description: ""
+        });
+        alert(editingPromoCode ? 'Code promo mis à jour' : 'Code promo créé');
+      }
+    } catch (e) {
+      console.error(e);
+      alert(e instanceof Error ? e.message : 'Erreur lors de l\'enregistrement');
+    }
+  };
+
+  const deletePromoCode = async (id: number) => {
+    if (!confirm('Supprimer ce code promo ?')) return;
+    try {
+      const response = await fetch(`${API_URL}/promo-codes/${id}`, { method: 'DELETE' });
+      if (response.ok) {
+        setPromoCodes(prev => prev.filter(p => p.id !== id));
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const openEditPromo = (promo: any) => {
+    setEditingPromoCode(promo);
+    setPromoForm({
+      code: promo.code,
+      discount_type: promo.discount_type,
+      discount_value: promo.discount_value.toString(),
+      max_uses: promo.max_uses ? promo.max_uses.toString() : "",
+      valid_from: promo.valid_from ? promo.valid_from.slice(0, 16) : "",
+      valid_until: promo.valid_until ? promo.valid_until.slice(0, 16) : "",
+      min_booking_amount: promo.min_booking_amount ? promo.min_booking_amount.toString() : "0",
+      is_active: promo.is_active,
+      car_id: promo.car_id ? String(promo.car_id) : "",
+      description: promo.description || ""
+    });
+    setShowPromoDialog(true);
   };
 
   // États pour l'édition d'un véhicule
@@ -274,7 +408,7 @@ const Admin = () => {
       min_license_years: car.min_license_years !== undefined && car.min_license_years !== null ? car.min_license_years.toString() : "2",
       image_url: car.imageUrl || car.image_url || "",
       description: car.description || "",
-      has_promo: Boolean(car.has_promo),
+      has_promo: enabled(car.has_promo),
       promo_type: (car.promo_type as "percentage" | "fixed") || "percentage",
       promo_value: car.promo_value !== undefined && car.promo_value !== null && car.promo_value !== 0 ? car.promo_value.toString() : "",
     });
@@ -295,6 +429,7 @@ const Admin = () => {
     if (isAuthenticated) {
       // Charger les réservations (paginées)
       fetchBookings(1);
+      fetchMonthlyStats();
 
       // Charger les voitures
       fetch(`${API_URL}/cars`)
@@ -328,7 +463,7 @@ const Admin = () => {
               min_license_years: c.min_license_years !== null && c.min_license_years !== undefined ? parseInt(c.min_license_years) : undefined,
               description: c.description || undefined,
               features: Array.isArray(parsedFeats) ? parsedFeats : [],
-              has_promo: Boolean(c.has_promo),
+              has_promo: enabled(c.has_promo),
               promo_type: c.promo_type || 'percentage',
               promo_value: c.promo_value !== null && c.promo_value !== undefined ? parseFloat(c.promo_value) : 0,
             };
@@ -414,9 +549,102 @@ const Admin = () => {
           setModificationRequests([]);
         });
 
-      // Charger les demandes de modification
+      // Charger les codes promo sans masquer une indisponibilité de l'API.
+      fetch(`${API_URL}/promo-codes`)
+        .then(async res => {
+          const data = await readApiResponse<any>(res);
+          if (!res.ok) throw new Error(data.error || 'Impossible de charger les codes promotionnels.');
+          setPromoCodes(Array.isArray(data) ? data : []);
+          setPromoCodesError("");
+        })
+        .catch(err => {
+          setPromoCodesError(err.message || 'Impossible de charger les codes promotionnels.');
+          setPromoCodes([]);
+        });
     }
   }, [isAuthenticated]);
+
+  const fetchMonthlyStats = (excludeOwnerOverride?: boolean) => {
+    setStatsLoading(true);
+    setStatsError(null);
+    const query =
+      typeof excludeOwnerOverride === "boolean"
+        ? `?excludeOwner=${excludeOwnerOverride}`
+        : "";
+    fetch(`${API_URL}/bookings/stats/monthly${query}`)
+      .then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then(json => {
+        const data: MonthlyStat[] = Array.isArray(json?.data) ? json.data : [];
+        setMonthlyStats(data);
+        const confirmedCount = Number(json?.totals?.confirmedCount) || data.reduce((s, m) => s + (Number(m.confirmedCount) || 0), 0);
+        const revenue = Number(json?.totals?.revenue) || data.reduce((s, m) => s + (Number(m.revenue) || 0), 0);
+        const totalBookings = Number(json?.totals?.totalBookings) || data.reduce((s, m) => s + (Number(m.totalBookings) || 0), 0);
+        const averageBasket = Number(json?.totals?.averageBasket) || (confirmedCount > 0 ? Math.round(revenue / confirmedCount) : 0);
+        setStatsTotals({ revenue, confirmedCount, totalBookings, averageBasket });
+
+        if (typeof json?.excludeOwner === "boolean") {
+          setExcludeOwnerStats(json.excludeOwner);
+          setCompanySettings((prev: any) => ({
+            ...prev,
+            exclude_owner_from_stats: String(json.excludeOwner),
+          }));
+        }
+
+        if (json?.ownerSummary || json?.ownerEmail || json?.ownerName) {
+          setOwnerStatsInfo({
+            ownerName: json.ownerName || "Clarence Ntone",
+            ownerEmail: json.ownerEmail || "choptalocservice@gmail.com",
+            totalBookings: Number(json?.ownerSummary?.totalBookings) || 0,
+            confirmedCount: Number(json?.ownerSummary?.confirmedCount) || 0,
+            revenue: Number(json?.ownerSummary?.revenue) || 0,
+          });
+        }
+
+        if (json?.statusCounts) {
+          setStatsStatusCounts({
+            pending: Number(json.statusCounts.pending) || 0,
+            confirmed: Number(json.statusCounts.confirmed) || 0,
+            cancelled: Number(json.statusCounts.cancelled) || 0,
+            completed: Number(json.statusCounts.completed) || 0,
+          });
+        }
+
+        if (json?.vehicleStats && typeof json.vehicleStats === "object") {
+          setStatsVehicleStats(json.vehicleStats);
+        }
+      })
+      .catch(err => {
+        console.error('Erreur chargement statistiques:', err);
+        setMonthlyStats([]);
+        setStatsError("Impossible de charger les statistiques.");
+      })
+      .finally(() => setStatsLoading(false));
+  };
+
+  const handleToggleExcludeOwnerStats = async (nextValue: boolean) => {
+    setExcludeOwnerStats(nextValue);
+    setCompanySettings((prev: any) => ({
+      ...prev,
+      exclude_owner_from_stats: String(nextValue),
+    }));
+    fetchMonthlyStats(nextValue);
+
+    try {
+      const response = await fetch(`${API_URL}/settings/batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exclude_owner_from_stats: String(nextValue) }),
+      });
+      if (response.ok) {
+        await refreshSettings();
+      }
+    } catch (err) {
+      console.error('Erreur sauvegarde option exclusion propriétaire:', err);
+    }
+  };
 
   const fetchBookings = (page: number) => {
     fetch(`${API_URL}/bookings?page=${page}&limit=${BOOKING_LIMIT}`)
@@ -525,6 +753,8 @@ const Admin = () => {
         if (newStatus === "confirmed" && booking) {
           blockDatesForBooking(booking.carId, booking.startDate, booking.endDate, booking.dropoffTime);
         }
+
+        fetchMonthlyStats(excludeOwnerStats);
       } else {
         console.error('Erreur mise à jour statut réservation');
       }
@@ -543,6 +773,7 @@ const Admin = () => {
         if (response.ok) {
           const updatedBookings = bookings.filter(b => b.id !== bookingId);
           setBookings(updatedBookings);
+          fetchMonthlyStats(excludeOwnerStats);
         } else {
           console.error('Erreur suppression réservation');
         }
@@ -776,6 +1007,9 @@ const Admin = () => {
               <Settings className="w-4 h-4" />
               <span>Réglages</span>
             </TabsTrigger>
+            <button type="button" onClick={() => { setSettingsActiveCategory('promo_codes'); setActiveTab('settings'); }} className="flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs md:text-sm font-semibold hover:bg-secondary transition-all">
+              <TrendingUp className="w-4 h-4" /> Codes promo
+            </button>
             <TabsTrigger 
               value="stats" 
               className="gap-2 relative rounded-xl px-3.5 py-2 text-xs md:text-sm font-semibold data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-md transition-all"
@@ -2745,6 +2979,7 @@ const Admin = () => {
                 {[
                   { id: "company", label: "Entreprise", icon: Building2 },
                   { id: "rental", label: "Location & Tarifs", icon: Key },
+                  { id: "promo_codes", label: "Codes Promo", icon: TrendingUp },
                   { id: "availability", label: "Disponibilité & Pause", icon: Calendar },
                   { id: "system", label: "Système & Accès", icon: Settings2 },
                 ].map((item) => (
@@ -2817,6 +3052,19 @@ const Admin = () => {
                             />
                           </div>
                         </div>
+                        <div className="space-y-2">
+                          <label className="text-xs font-bold uppercase text-muted-foreground">Email de notification propriétaire (nouvelles réservations)</label>
+                          <Input 
+                            type="email"
+                            value={companySettings.owner_notification_email || ""} 
+                            onChange={(e) => setCompanySettings({...companySettings, owner_notification_email: e.target.value})}
+                            placeholder="choptalocservice@gmail.com"
+                            className="bg-background"
+                          />
+                          <p className="text-[11px] text-muted-foreground">
+                            Reçoit un email automatique dès qu'une nouvelle demande de réservation est émise sur le site (par défaut : choptalocservice@gmail.com).
+                          </p>
+                        </div>
                         
                         <h3 className="font-bold text-sm pt-4 border-b pb-2">Horaires Standard (Footer)</h3>
                         <div className="grid md:grid-cols-2 gap-4">
@@ -2834,6 +3082,35 @@ const Admin = () => {
                               value={companySettings.opening_hours_weekend} 
                               onChange={(e) => setCompanySettings({...companySettings, opening_hours_weekend: e.target.value})}
                               placeholder="ex: Fermé"
+                            />
+                          </div>
+                        </div>
+                        
+                        <h3 className="font-bold text-sm pt-6 border-b pb-2">Page d'Accueil</h3>
+                        <div className="space-y-4 pt-4">
+                          <div className="space-y-2">
+                            <label className="text-xs font-bold uppercase text-muted-foreground">Titre - Ligne 1</label>
+                            <Input 
+                              value={companySettings.hero_title_line1} 
+                              onChange={(e) => setCompanySettings({...companySettings, hero_title_line1: e.target.value})}
+                              placeholder="Louez l'Excellence,"
+                            />
+                          </div>
+                          <div className="space-y-2">
+                            <label className="text-xs font-bold uppercase text-muted-foreground">Titre - Ligne 2 (orange)</label>
+                            <Input 
+                              value={companySettings.hero_title_line2} 
+                              onChange={(e) => setCompanySettings({...companySettings, hero_title_line2: e.target.value})}
+                              placeholder="Pilotez l'Émotion"
+                            />
+                          </div>
+                          <div className="space-y-2">
+                            <label className="text-xs font-bold uppercase text-muted-foreground">Sous-titre</label>
+                            <textarea 
+                              className="w-full min-h-[60px] p-3 text-sm rounded-xl border bg-secondary/30 focus:outline-none focus:ring-2 focus:ring-primary/50"
+                              value={companySettings.hero_subtitle}
+                              onChange={(e) => setCompanySettings({...companySettings, hero_subtitle: e.target.value})}
+                              placeholder="Des véhicules premium à votre portée..."
                             />
                           </div>
                         </div>
@@ -2894,7 +3171,7 @@ const Admin = () => {
                           <div className="space-y-2">
                             <label className="text-xs font-bold uppercase text-muted-foreground">Type d'acompte</label>
                             <select 
-                              value={(companySettings as any).booking_acompte_type || "percentage"}
+                              value={companySettings.booking_acompte_type || "percentage"}
                               onChange={(e) => setCompanySettings({...companySettings, booking_acompte_type: e.target.value})}
                               className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                             >
@@ -2906,13 +3183,116 @@ const Admin = () => {
                             <label className="text-xs font-bold uppercase text-muted-foreground">Valeur de l'acompte</label>
                             <Input 
                               type="number"
-                              value={(companySettings as any).booking_acompte_value || "50"} 
+                              value={companySettings.booking_acompte_value || "50"} 
                               onChange={(e) => setCompanySettings({...companySettings, booking_acompte_value: e.target.value})}
                             />
                           </div>
                         </div>
+
+                        <div className="space-y-4 mt-6 pt-6 border-t border-border">
+                          <h4 className="font-bold text-sm">Liens de Paiement</h4>
+                          <p className="text-xs text-muted-foreground">Liens de paiement pour les réservations (fonctionnalité à venir)</p>
+                          <div className="space-y-3">
+                            <div className="space-y-2">
+                              <label className="text-xs font-bold uppercase text-muted-foreground">Lien paiement acompte</label>
+                              <Input 
+                                value={companySettings.payment_link_acompte || ""} 
+                                onChange={(e) => setCompanySettings({...companySettings, payment_link_acompte: e.target.value})}
+                                placeholder="https://..."
+                              />
+                            </div>
+                            <div className="space-y-2">
+                              <label className="text-xs font-bold uppercase text-muted-foreground">Lien paiement réservation totale</label>
+                              <Input 
+                                value={companySettings.payment_link_full || ""} 
+                                onChange={(e) => setCompanySettings({...companySettings, payment_link_full: e.target.value})}
+                                placeholder="https://..."
+                              />
+                            </div>
+                          </div>
+                        </div>
                       </CardContent>
                     </Card>
+                  </div>
+                )}
+
+                {settingsActiveCategory === "promo_codes" && (
+                  <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-300">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <CardTitle className="text-xl">Codes Promotionnels</CardTitle>
+                        <CardDescription>Créez et gérez vos codes promo</CardDescription>
+                      </div>
+                      <Button 
+                        onClick={() => {
+                          setEditingPromoCode(null);
+                          setPromoForm({
+                            code: "",
+                            discount_type: "percentage",
+                            discount_value: "",
+                            max_uses: "",
+                            valid_from: "",
+                            valid_until: "",
+                            min_booking_amount: "0",
+                            is_active: true,
+                            car_id: "",
+                            description: ""
+                          });
+                          setShowPromoDialog(true);
+                        }}
+                        className="gap-2"
+                      >
+                        <TrendingUp className="w-4 h-4" /> Nouveau code
+                      </Button>
+                    </div>
+
+                    {promoCodesError && <p role="alert" className="rounded-lg border border-orange-500/30 bg-orange-500/10 p-3 text-sm text-orange-400">{promoCodesError}</p>}
+
+                    <div className="space-y-3">
+                      {promoCodes.length === 0 && !promoCodesError ? (
+                        <div className="text-center py-12 text-muted-foreground">
+                          Aucun code promo créé
+                        </div>
+                      ) : (
+                        promoCodes.map((promo) => (
+                          <div key={promo.id} className="p-4 rounded-xl bg-secondary/30 border border-border/50 flex items-center justify-between">
+                            <div className="flex-1">
+                              <div className="flex items-center gap-3">
+                                <span className="font-bold text-lg">{promo.code}</span>
+                                <Badge variant={promo.is_active ? "default" : "secondary"}>
+                                  {promo.is_active ? "Actif" : "Inactif"}
+                                </Badge>
+                              </div>
+                              <div className="text-sm text-muted-foreground mt-1">
+                                {promo.discount_type === 'percentage' ? `${promo.discount_value}%` : `${promo.discount_value}€`}
+                                {` • ${promo.car_id ? `${promo.car_brand || ''} ${promo.car_model || `Véhicule #${promo.car_id}`}`.trim() : 'Toute la flotte'}`}
+                                {promo.max_uses && ` • ${promo.current_uses}/${promo.max_uses} utilisations`}
+                                {promo.valid_until && ` • Expire: ${new Date(promo.valid_until).toLocaleDateString('fr-FR')}`}
+                              </div>
+                              {promo.description && (
+                                <p className="text-xs text-muted-foreground mt-1">{promo.description}</p>
+                              )}
+                            </div>
+                            <div className="flex gap-2">
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => openEditPromo(promo)}
+                              >
+                                <Edit className="w-4 h-4" />
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => deletePromoCode(promo.id)}
+                              >
+                                <Trash2 className="w-4 h-4 text-red-500" />
+                              </Button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -3020,15 +3400,83 @@ const Admin = () => {
 
           {/* Tab Statistiques */}
           <TabsContent value="stats" className="space-y-6">
-            <div className="flex items-center gap-3 mb-2">
-              <div style={{background:'linear-gradient(135deg,#d4a843,#b8922e)', borderRadius:12, padding:'8px 10px', display:'flex', alignItems:'center', justifyContent:'center'}}>
-                <BarChart2 className="w-5 h-5 text-black" />
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 mb-2">
+              <div className="flex items-center gap-3">
+                <div style={{background:'linear-gradient(135deg,#d4a843,#b8922e)', borderRadius:12, padding:'8px 10px', display:'flex', alignItems:'center', justifyContent:'center'}}>
+                  <BarChart2 className="w-5 h-5 text-black" />
+                </div>
+                <div>
+                  <h2 style={{fontSize:22, fontWeight:700, color:'#f1f0ee', margin:0}}>Statistiques & Revenus</h2>
+                  <p style={{fontSize:13, color:'#a09d95', margin:0}}>Vue d'ensemble de votre activité</p>
+                </div>
               </div>
-              <div>
-                <h2 style={{fontSize:22, fontWeight:700, color:'#f1f0ee', margin:0}}>Statistiques & Revenus</h2>
-                <p style={{fontSize:13, color:'#a09d95', margin:0}}>Vue d'ensemble de votre activité</p>
+
+              {/* Option d'exclusion des réservations du propriétaire */}
+              <div
+                style={{
+                  background: excludeOwnerStats
+                    ? 'linear-gradient(135deg, rgba(212,168,67,0.14), rgba(28,25,20,0.98))'
+                    : 'linear-gradient(135deg, rgba(35,32,28,0.95), rgba(28,25,20,0.98))',
+                  border: excludeOwnerStats
+                    ? '1px solid rgba(212,168,67,0.45)'
+                    : '1px solid rgba(255,255,255,0.1)',
+                  borderRadius: 14,
+                  padding: '12px 16px',
+                  transition: 'all 0.2s ease',
+                }}
+                className="flex items-center justify-between gap-4"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span style={{fontSize:13, fontWeight:700, color:'#f1f0ee'}}>
+                      Exclure les réservations du propriétaire
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        background: excludeOwnerStats ? 'rgba(212,168,67,0.2)' : 'rgba(255,255,255,0.06)',
+                        color: excludeOwnerStats ? '#d4a843' : '#a09d95',
+                        border: excludeOwnerStats ? '1px solid rgba(212,168,67,0.35)' : '1px solid rgba(255,255,255,0.08)',
+                      }}
+                    >
+                      {excludeOwnerStats ? 'Exclues du CA' : 'Incluses'}
+                    </span>
+                  </div>
+                  <p style={{fontSize:12, color:'#a09d95', margin:0}}>
+                    {ownerStatsInfo.ownerName} ({ownerStatsInfo.ownerEmail})
+                    {ownerStatsInfo.totalBookings > 0 && (
+                      <span style={{color: excludeOwnerStats ? '#d4a843' : '#8b8fa3'}}>
+                        {' '}• {ownerStatsInfo.totalBookings} résa ({ownerStatsInfo.revenue.toLocaleString('fr-FR', { maximumFractionDigits: 0 })}€)
+                      </span>
+                    )}
+                  </p>
+                </div>
+
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    aria-label="Exclure les réservations du propriétaire des statistiques"
+                    checked={excludeOwnerStats}
+                    onChange={(e) => handleToggleExcludeOwnerStats(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-zinc-700 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-amber-500/20 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
+                </label>
               </div>
             </div>
+
+            {statsLoading && (
+              <p style={{color:'#a09d95', fontSize:14}}>Chargement des statistiques…</p>
+            )}
+            {statsError && (
+              <div style={{display:'flex', alignItems:'center', gap:12}}>
+                <p style={{color:'#ef4444', fontSize:14, margin:0}}>{statsError}</p>
+                <Button variant="outline" size="sm" onClick={() => fetchMonthlyStats(excludeOwnerStats)}>Réessayer</Button>
+              </div>
+            )}
 
             {/* KPIs principaux */}
             <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -3036,9 +3484,9 @@ const Admin = () => {
               <Card style={{background:'linear-gradient(135deg, rgba(35,32,28,0.95), rgba(28,25,20,0.98))', border:'1px solid rgba(212,168,67,0.2)', borderRadius:16}}>
                 <CardHeader className="pb-3">
                   <CardDescription style={{color:'#a09d95', fontSize:12, textTransform:'uppercase', letterSpacing:'0.1em'}}>Total réservations</CardDescription>
-                  <CardTitle style={{fontSize:36, fontWeight:800, color:'#f1f0ee'}}>{bookingTotal || bookings.length}</CardTitle>
+                  <CardTitle style={{fontSize:36, fontWeight:800, color:'#f1f0ee'}}>{statsTotals.totalBookings}</CardTitle>
                   <p style={{fontSize:12, color:'#d4a843', marginTop:4, display:'flex', alignItems:'center', gap:4}}>
-                    <TrendingUp className="w-3 h-3 inline" /> Toutes périodes
+                    <TrendingUp className="w-3 h-3 inline" /> Toutes périodes ({statsTotals.confirmedCount} confirmées)
                   </p>
                 </CardHeader>
               </Card>
@@ -3048,10 +3496,7 @@ const Admin = () => {
                 <CardHeader className="pb-3">
                   <CardDescription style={{color:'#a09d95', fontSize:12, textTransform:'uppercase', letterSpacing:'0.1em'}}>Chiffre d'affaires total</CardDescription>
                   <CardTitle style={{fontSize:36, fontWeight:800, color:'#22c55e'}}>
-                    {bookings
-                      .filter(b => b.status === "confirmed" || b.status === "completed")
-                      .reduce((s, b) => s + (Number(b.totalPrice) || 0), 0)
-                      .toFixed(0)}€
+                    {statsTotals.revenue.toLocaleString('fr-FR', { maximumFractionDigits: 0 })}€
                   </CardTitle>
                   <p style={{fontSize:12, color:'#22c55e', marginTop:4}}>Confirmées + Terminées</p>
                 </CardHeader>
@@ -3064,13 +3509,9 @@ const Admin = () => {
                   <CardTitle style={{fontSize:36, fontWeight:800, color:'#d4a843'}}>
                     {(() => {
                       const now = new Date();
-                      return bookings
-                        .filter(b =>
-                          (b.status === "confirmed" || b.status === "completed") &&
-                          b.startDate.slice(0, 7) === `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}`
-                        )
-                        .reduce((s, b) => s + (Number(b.totalPrice) || 0), 0)
-                        .toFixed(0);
+                      const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+                      const current = monthlyStats.find(m => m.monthKey === key);
+                      return (current?.revenue || 0).toLocaleString('fr-FR', { maximumFractionDigits: 0 });
                     })()}€
                   </CardTitle>
                   <p style={{fontSize:12, color:'#d4a843', marginTop:4}}>Mois actuel</p>
@@ -3082,12 +3523,9 @@ const Admin = () => {
                 <CardHeader className="pb-3">
                   <CardDescription style={{color:'#a09d95', fontSize:12, textTransform:'uppercase', letterSpacing:'0.1em'}}>Panier moyen</CardDescription>
                   <CardTitle style={{fontSize:36, fontWeight:800, color:'#818cf8'}}>
-                    {(() => {
-                      const done = bookings.filter(b => b.status === "confirmed" || b.status === "completed");
-                      if (!done.length) return "—";
-                      const total = done.reduce((s, b) => s + (Number(b.totalPrice) || 0), 0);
-                      return `${Math.round(total / done.length).toLocaleString('fr-FR')}€`;
-                    })()}
+                    {statsTotals.confirmedCount > 0
+                      ? `${statsTotals.averageBasket.toLocaleString('fr-FR')}€`
+                      : "—"}
                   </CardTitle>
                   <p style={{fontSize:12, color:'#818cf8', marginTop:4}}>Par réservation</p>
                 </CardHeader>
@@ -3095,37 +3533,48 @@ const Admin = () => {
             </div>
 
             {/* Graphique CA + tableau mois par mois */}
-            <StatsChartSection bookings={bookings} />
+            <StatsChartSection monthlyStats={monthlyStats} />
 
             {/* Taux d'occupation par véhicule */}
             <Card style={{background:'linear-gradient(135deg, rgba(35,32,28,0.95), rgba(28,25,20,0.98))', border:'1px solid rgba(212,168,67,0.15)', borderRadius:16}}>
               <CardHeader>
                 <CardTitle style={{color:'#f1f0ee', fontSize:16, fontWeight:700}}>Taux d'occupation par véhicule</CardTitle>
                 <CardDescription style={{color:'#a09d95'}}>
-                  Calculé sur les 30 derniers jours (réservations confirmées + terminées)
+                  Calculé sur les 30 derniers jours (réservations confirmées + terminées{excludeOwnerStats ? ' • hors propriétaire' : ''})
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 <div className="space-y-5">
                   {cars.map(car => {
-                    const now = new Date();
-                    const past30start = new Date(now); past30start.setDate(past30start.getDate() - 30);
-                    const carBookings = bookings.filter(b =>
-                      b.carId === car.id &&
-                      (b.status === "confirmed" || b.status === "completed")
-                    );
-                    const bookedDays = new Set<string>();
-                    carBookings.forEach(b => {
-                      const s = new Date(b.startDate), e = new Date(b.endDate);
-                      const cur = new Date(Math.max(s.getTime(), past30start.getTime()));
-                      const end = new Date(Math.min(e.getTime(), now.getTime()));
-                      while (cur <= end) {
-                        bookedDays.add(cur.toISOString().slice(0,10));
-                        cur.setDate(cur.getDate() + 1);
-                      }
-                    });
-                    const rate = Math.round((bookedDays.size / 30) * 100);
-                    const revenue = carBookings.reduce((s, b) => s + (Number(b.totalPrice) || 0), 0);
+                    let rate = 0;
+                    let revenue = 0;
+
+                    if (statsVehicleStats !== null) {
+                      const carStat = statsVehicleStats[car.id];
+                      rate = carStat?.occupancyRate || 0;
+                      revenue = carStat?.revenue || 0;
+                    } else {
+                      const now = new Date();
+                      const past30start = new Date(now); past30start.setDate(past30start.getDate() - 30);
+                      const ownerEmailLower = ownerStatsInfo.ownerEmail.trim().toLowerCase();
+                      const carBookings = bookings.filter(b =>
+                        b.carId === car.id &&
+                        (b.status === "confirmed" || b.status === "completed") &&
+                        (!excludeOwnerStats || (b.userEmail || '').trim().toLowerCase() !== ownerEmailLower)
+                      );
+                      const bookedDays = new Set<string>();
+                      carBookings.forEach(b => {
+                        const s = new Date(b.startDate), e = new Date(b.endDate);
+                        const cur = new Date(Math.max(s.getTime(), past30start.getTime()));
+                        const end = new Date(Math.min(e.getTime(), now.getTime()));
+                        while (cur <= end) {
+                          bookedDays.add(cur.toISOString().slice(0,10));
+                          cur.setDate(cur.getDate() + 1);
+                        }
+                      });
+                      rate = Math.round((bookedDays.size / 30) * 100);
+                      revenue = carBookings.reduce((s, b) => s + (Number(b.totalPrice) || 0), 0);
+                    }
                     const barColor = rate > 70 ? '#22c55e' : rate > 40 ? '#d4a843' : '#94a3b8';
                     return (
                       <div key={car.id} className="space-y-2">
@@ -3159,7 +3608,13 @@ const Admin = () => {
             {/* Répartition par statut */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               {(["pending","confirmed","cancelled","completed"] as const).map(s => {
-                const count = bookings.filter(b => b.status === s).length;
+                const ownerEmailLower = ownerStatsInfo.ownerEmail.trim().toLowerCase();
+                const count = statsStatusCounts !== null
+                  ? statsStatusCounts[s]
+                  : bookings.filter(b =>
+                      b.status === s &&
+                      (!excludeOwnerStats || (b.userEmail || '').trim().toLowerCase() !== ownerEmailLower)
+                    ).length;
                 const labels: Record<string,string> = {pending:"En attente",confirmed:"Confirmées",cancelled:"Annulées",completed:"Terminées"};
                 const borders: Record<string,string> = {pending:'rgba(245,158,11,0.3)',confirmed:'rgba(34,197,94,0.3)',cancelled:'rgba(239,68,68,0.3)',completed:'rgba(99,102,241,0.3)'};
                 const colors: Record<string,string> = {pending:'#f59e0b',confirmed:'#22c55e',cancelled:'#ef4444',completed:'#818cf8'};
@@ -3710,6 +4165,7 @@ const Admin = () => {
                       });
 
                       if (response.ok) {
+                        await verifyCarPromotion(String(editingCar.id), editCarForm);
                         setCars(prev => prev.map(c => c.id === editingCar.id ? {
                           ...c,
                           brand: editCarForm.brand,
@@ -3739,7 +4195,7 @@ const Admin = () => {
                       }
                     } catch (e) {
                       console.error(e);
-                      alert("Erreur lors de la mise à jour");
+                      alert(e instanceof Error ? e.message : "Erreur lors de la mise à jour");
                     }
                   }}
                 >
@@ -3748,6 +4204,132 @@ const Admin = () => {
               </div>
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Code Promo */}
+      <Dialog open={showPromoDialog} onOpenChange={setShowPromoDialog}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{editingPromoCode ? 'Modifier le code promo' : 'Nouveau code promo'}</DialogTitle>
+            <DialogDescription>
+              {editingPromoCode ? 'Modifiez les détails du code promo' : 'Créez un nouveau code promotionnel'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-4">
+            <div className="space-y-2">
+              <label className="text-xs font-bold uppercase text-muted-foreground">Véhicules concernés</label>
+              <select
+                value={promoForm.car_id}
+                onChange={(e) => setPromoForm({...promoForm, car_id: e.target.value})}
+                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+              >
+                <option value="">Toute la flotte</option>
+                {cars.map(car => (
+                  <option key={car.id} value={String(car.id)}>{car.brand} {car.model}</option>
+                ))}
+              </select>
+              <p className="text-xs text-muted-foreground">Choisissez une voiture, ou laissez « Toute la flotte ».</p>
+            </div>
+            <div className="space-y-2">
+              <label className="text-xs font-bold uppercase text-muted-foreground">Code</label>
+              <Input 
+                value={promoForm.code}
+                onChange={(e) => setPromoForm({...promoForm, code: e.target.value.toUpperCase()})}
+                placeholder="SUMMER10"
+                className="uppercase"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <label className="text-xs font-bold uppercase text-muted-foreground">Type</label>
+                <select 
+                  value={promoForm.discount_type}
+                  onChange={(e) => setPromoForm({...promoForm, discount_type: e.target.value})}
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                >
+                  <option value="percentage">Pourcentage (%)</option>
+                  <option value="fixed">Montant fixe (€)</option>
+                </select>
+              </div>
+              <div className="space-y-2">
+                <label className="text-xs font-bold uppercase text-muted-foreground">Valeur</label>
+                <Input 
+                  type="number"
+                  value={promoForm.discount_value}
+                  onChange={(e) => setPromoForm({...promoForm, discount_value: e.target.value})}
+                  placeholder={promoForm.discount_type === 'percentage' ? "10" : "50"}
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <label className="text-xs font-bold uppercase text-muted-foreground">Max utilisations</label>
+                <Input 
+                  type="number"
+                  value={promoForm.max_uses}
+                  onChange={(e) => setPromoForm({...promoForm, max_uses: e.target.value})}
+                  placeholder="Illimité si vide"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-xs font-bold uppercase text-muted-foreground">Montant minimum (€)</label>
+                <Input 
+                  type="number"
+                  value={promoForm.min_booking_amount}
+                  onChange={(e) => setPromoForm({...promoForm, min_booking_amount: e.target.value})}
+                  placeholder="0"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <label className="text-xs font-bold uppercase text-muted-foreground">Valide à partir de</label>
+                <Input 
+                  type="datetime-local"
+                  value={promoForm.valid_from}
+                  onChange={(e) => setPromoForm({...promoForm, valid_from: e.target.value})}
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-xs font-bold uppercase text-muted-foreground">Valide jusqu'au</label>
+                <Input 
+                  type="datetime-local"
+                  value={promoForm.valid_until}
+                  onChange={(e) => setPromoForm({...promoForm, valid_until: e.target.value})}
+                />
+              </div>
+            </div>
+            <div className="space-y-2">
+              <label className="text-xs font-bold uppercase text-muted-foreground">Description</label>
+              <textarea 
+                className="w-full min-h-[60px] p-3 text-sm rounded-xl border bg-secondary/30 focus:outline-none focus:ring-2 focus:ring-primary/50"
+                value={promoForm.description}
+                onChange={(e) => setPromoForm({...promoForm, description: e.target.value})}
+                placeholder="Description optionnelle..."
+              />
+            </div>
+            <div className="flex items-center gap-3">
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={promoForm.is_active}
+                  onChange={(e) => setPromoForm({...promoForm, is_active: e.target.checked})}
+                  className="sr-only peer"
+                />
+                <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-primary/20 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
+              </label>
+              <span className="text-sm">Code actif</span>
+            </div>
+          </div>
+          <div className="flex justify-end gap-3">
+            <Button variant="outline" onClick={() => setShowPromoDialog(false)}>
+              Annuler
+            </Button>
+            <Button onClick={savePromoCode}>
+              {editingPromoCode ? 'Mettre à jour' : 'Créer'}
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
     </div>
